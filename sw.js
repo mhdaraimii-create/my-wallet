@@ -1,5 +1,5 @@
 // Service worker: يجعل التطبيق يعمل بدون إنترنت
-const CACHE = 'wallet-v4';
+const CACHE = 'wallet-v5';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

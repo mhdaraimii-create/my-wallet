@@ -678,8 +678,46 @@ function closeSheet() {
   $('#sheet').innerHTML = '';
   document.body.style.overflow = '';
 }
-$('#overlay').addEventListener('click', (e) => { if (e.target.id === 'overlay') closeSheet(); });
+$('#overlay').addEventListener('click', async (e) => { if (e.target.id === 'overlay') closeSheet(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#overlay').hidden) closeSheet(); });
+
+// نوافذ تأكيد داخل التطبيق (بدل confirm/prompt اللي ما تشتغل في كل مكان)
+function dialog({ msg, input = false, danger = false, ok = 'تأكيد' }) {
+  return new Promise((resolve) => {
+    const d = $('#dialog');
+    d.innerHTML = `<div class="dlg" role="alertdialog" aria-modal="true">
+      <p>${esc(msg).replace(/\n/g, '<br>')}</p>
+      ${input ? '<input id="dlgIn" maxlength="24" autocomplete="off">' : ''}
+      <div class="actions"><button class="btn" data-r="0">إلغاء</button><button class="btn ${danger ? 'danger' : 'primary'}" data-r="1">${ok}</button></div>
+    </div>`;
+    d.hidden = false;
+    const inp = $('#dlgIn', d);
+    setTimeout(() => (inp || $('[data-r="1"]', d)).focus(), 50);
+    const done = (v) => { d.hidden = true; d.innerHTML = ''; d.onclick = null; resolve(v); };
+    d.onclick = (e) => {
+      const b = e.target.closest('[data-r]');
+      if (b) done(b.dataset.r === '1' ? (input ? inp.value : true) : (input ? null : false));
+      else if (e.target === d) done(input ? null : false);
+    };
+    if (inp) inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); done(inp.value); } };
+  });
+}
+const ask = (msg, danger) => dialog({ msg, danger: danger ?? /حذف|مسح/.test(msg), ok: /حذف/.test(msg) ? 'حذف' : 'تأكيد' });
+const askText = (msg) => dialog({ msg, input: true, ok: 'إضافة' });
+
+const inFrame = (() => { try { return window.self !== window.top; } catch { return true; } })();
+
+// داخل Claude التنزيل ممنوع: نعرض المحتوى مع زر نسخ
+function copySheet(title, content) {
+  const sh = openSheet(`<h2>${title}</h2>
+    <p class="goal-txt">انسخ المحتوى واحفظه في ملاحظاتك أو أرسله لنفسك. تقدر تسترجعه بعدين من "استيراد".</p>
+    <textarea class="dump" readonly>${esc(content)}</textarea>
+    <div class="actions"><button class="btn primary" id="cp">📋 نسخ</button></div>`);
+  $('#cp', sh).onclick = async () => {
+    try { await navigator.clipboard.writeText(content); toast('تم النسخ ✓'); }
+    catch { $('.dump', sh).select(); toast('حدد النص وانسخه يدوياً'); }
+  };
+}
 
 let toastTimer;
 function toast(msg) {
@@ -750,19 +788,19 @@ function txForm(tx, preset = {}) {
   paint();
   if (isNew) setTimeout(() => form.amount.focus(), 250);
 
-  sh.addEventListener('click', (e) => {
+  sh.addEventListener('click', async (e) => {
     const t = e.target.closest('[data-type],[data-cat],[data-newcat],#del');
     if (!t) return;
     if (t.dataset.type) { type = t.dataset.type; paint(); }
     else if (t.dataset.cat) { cat = t.dataset.cat; paint(); }
     else if ('newcat' in t.dataset) {
-      const name = prompt('اسم التصنيف الجديد:');
+      const name = await askText('اسم التصنيف الجديد:');
       if (!name || !name.trim()) return;
       const c = { id: uid(), name: name.trim().slice(0, 24), icon: '🏷️' };
       S.cats[type].splice(Math.max(0, S.cats[type].length - 1), 0, c);
       save(); cat = c.id; paint();
     } else if (t.id === 'del') {
-      if (!confirm('حذف هذه العملية؟')) return;
+      if (!await ask('حذف هذه العملية؟')) return;
       S.txs = S.txs.filter((x) => x.id !== tx.id);
       save(); closeSheet(); render(); toast('تم الحذف');
     }
@@ -834,7 +872,7 @@ function fundForm(f) {
   paintKind();
   if (isNew) setTimeout(() => form.name.focus(), 250);
 
-  sh.addEventListener('click', (e) => {
+  sh.addEventListener('click', async (e) => {
     const t = e.target.closest('[data-icon],[data-color],[data-kind],[data-rmp],#addPayout,#del');
     if (!t) return;
     if (t.id === 'addPayout') { $('#payouts', sh).insertAdjacentHTML('beforeend', payoutRow({ id: uid(), date: today(), amount: 0 })); return; }
@@ -846,7 +884,7 @@ function fundForm(f) {
       const n = S.txs.filter((x) => x.fund === f.id || x.to === f.id).length;
       const bal = balances()[f.id] || 0;
       const msg = n ? `حذف "${f.name}"؟\nسيتم حذف ${n} عملية مرتبطة به${bal ? ` ورصيده ${moneyTxt(bal)} ${CUR}` : ''}.` : `حذف "${f.name}"؟`;
-      if (!confirm(msg)) return;
+      if (!await ask(msg)) return;
       S.funds = S.funds.filter((x) => x.id !== f.id);
       S.txs = S.txs.filter((x) => x.fund !== f.id && x.to !== f.id);
       delete S.plan.alloc[f.id]; delete S.plan.bonus[f.id];
@@ -951,9 +989,9 @@ function oblForm(o) {
   const paint = () => { $('#ocat', sh).hidden = !!form.to.value; };
   paint();
   form.to.addEventListener('change', paint);
-  sh.addEventListener('click', (e) => {
+  sh.addEventListener('click', async (e) => {
     if (!e.target.closest('#del')) return;
-    if (!confirm(`حذف "${o.name}"؟ (العمليات المسجلة تبقى)`)) return;
+    if (!await ask(`حذف "${o.name}"؟ (العمليات المسجلة تبقى)`)) return;
     S.obls = S.obls.filter((x) => x.id !== o.id);
     save(); closeSheet(); render();
   });
@@ -1026,7 +1064,7 @@ function receiveForm(kind) {
   form.amount.addEventListener('input', () => recompute(true));
   form.landing.addEventListener('change', () => recompute(false));
   inputs.forEach((i) => i.addEventListener('input', () => recompute(false)));
-  sh.addEventListener('click', (e) => { const b = e.target.closest('[data-ic]'); if (b) { incCat = b.dataset.ic; paintCat(); } });
+  sh.addEventListener('click', async (e) => { const b = e.target.closest('[data-ic]'); if (b) { incCat = b.dataset.ic; paintCat(); } });
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1122,12 +1160,12 @@ function catsManager(type) {
       <label class="field" style="margin:0"><span>تصنيف جديد</span><input name="name" maxlength="24" placeholder="الاسم" required></label>
       <button class="btn primary sm" style="height:48px">إضافة</button>
     </form>`);
-  sh.addEventListener('click', (e) => {
+  sh.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-delcat]');
     if (!b) return;
     const id = b.dataset.delcat;
     const used = S.txs.filter((t) => t.type === type && t.cat === id).length;
-    if (!confirm(used ? `هذا التصنيف مستخدم في ${used} عملية، سيتم نقلها إلى "أخرى". متابعة؟` : 'حذف التصنيف؟')) return;
+    if (!await ask(used ? `هذا التصنيف مستخدم في ${used} عملية، سيتم نقلها إلى "أخرى". متابعة؟` : 'حذف التصنيف؟')) return;
     S.txs.forEach((t) => { if (t.type === type && t.cat === id) t.cat = 'other'; });
     S.cats[type] = S.cats[type].filter((c) => c.id !== id);
     save(); render(); catsManager(type);
@@ -1154,6 +1192,7 @@ function download(name, content, mime) {
 }
 
 async function shareOrDownload(name, content, mime) {
+  if (inFrame) { copySheet(name.endsWith('.csv') ? '📊 بيانات Excel (CSV)' : '💾 نسخة احتياطية', content); return true; }
   const file = new File([content], name, { type: mime });
   if (navigator.canShare && navigator.canShare({ files: [file] }) && /iphone|ipad|android/i.test(navigator.userAgent)) {
     try { await navigator.share({ files: [file], title: name }); return true; }
@@ -1181,23 +1220,34 @@ function exportCSV() {
   shareOrDownload(`wallet-${today()}.csv`, csv, 'text/csv');
 }
 
+async function importData(text) {
+  let d;
+  try { d = JSON.parse(text); } catch { toast('النص/الملف غير صالح'); return false; }
+  if (!valid(d)) { toast('هذا مو ملف نسخة احتياطية من محفظتي'); return false; }
+  if (!await ask(`استيراد ${d.funds.length} حسابات و ${d.txs.length} عملية؟\nسيتم استبدال بياناتك الحالية.`)) return false;
+  S = migrate(d);
+  save(); closeSheet(); go('home'); toast('تم الاستيراد ✓');
+  return true;
+}
+
+function importSheet() {
+  const sh = openSheet(`<h2>📂 استيراد نسخة احتياطية</h2>
+    <button class="btn primary" style="width:100%" id="pickFile">اختيار ملف JSON</button>
+    <p class="goal-txt" style="text-align:center;margin:14px 0 8px">أو الصق محتوى النسخة هنا</p>
+    <textarea class="dump" id="pasteIn" placeholder="{ ... }"></textarea>
+    <div class="actions"><button class="btn" id="doPaste">استيراد من النص</button></div>`);
+  $('#pickFile', sh).onclick = () => $('#importFile').click();
+  $('#doPaste', sh).onclick = () => { const t = $('#pasteIn', sh).value.trim(); if (t) importData(t); else toast('الصق النص أولاً'); };
+}
+
 $('#importFile').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   e.target.value = '';
-  if (!file) return;
-  try {
-    const d = JSON.parse(await file.text());
-    if (!valid(d)) throw new Error('bad');
-    if (!confirm(`استيراد ${d.funds.length} صناديق و ${d.txs.length} عملية؟\nسيتم استبدال بياناتك الحالية.`)) return;
-    S = migrate(d);
-    save(); go('home'); toast('تم الاستيراد ✓');
-  } catch {
-    toast('الملف غير صالح');
-  }
+  if (file) importData(await file.text());
 });
 
 /* ---------------- events ---------------- */
-document.addEventListener('click', (e) => {
+document.addEventListener('click', async (e) => {
   const goEl = e.target.closest('[data-go]');
   if (goEl && !goEl.closest('#sheet')) { go(goEl.dataset.go); return; }
   const tab = e.target.closest('[data-tab]');
@@ -1222,7 +1272,7 @@ document.addEventListener('click', (e) => {
     }
     case 'pay-all-obls': {
       const list = S.obls.filter((o) => oblActive(o, cycleMonth()) && !oblPaid(o));
-      if (!confirm(`سداد ${list.length} التزامات بمجموع ${moneyTxt(list.reduce((a, o) => a + o.amount, 0))} ${CUR}؟`)) break;
+      if (!await ask(`سداد ${list.length} التزامات بمجموع ${moneyTxt(list.reduce((a, o) => a + o.amount, 0))} ${CUR}؟`)) break;
       let ts = Date.now();
       list.forEach((o) => payObl(o, ts++));
       save(); render(); toast('تم سداد الكل ✓');
@@ -1237,11 +1287,11 @@ document.addEventListener('click', (e) => {
     case 'month': ui.month = shiftMonth(ui.month, Number(el.dataset.n)); render(); break;
     case 'filter': ui.filter = el.dataset.f; render(); break;
     case 'export-json': exportJSON(); break;
-    case 'import-json': $('#importFile').click(); break;
+    case 'import-json': importSheet(); break;
     case 'export-csv': exportCSV(); break;
     case 'manage-cats': catsManager(el.dataset.type); break;
     case 'reset':
-      if (confirm('مسح كل الصناديق والعمليات نهائياً؟') && confirm('متأكد؟ لا يمكن التراجع.')) {
+      if (await ask('مسح كل الصناديق والعمليات نهائياً؟', true) && await ask('متأكد؟ لا يمكن التراجع.', true)) {
         S = seed(); save(); go('home'); toast('تم مسح البيانات');
       }
       break;
